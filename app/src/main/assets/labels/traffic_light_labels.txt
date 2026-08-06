@@ -1,0 +1,10 @@
+red
+green
+yellow
+red_arrow_left
+red_arrow_straight
+red_arrow_right
+green_arrow_left
+green_arrow_straight
+green_arrow_right
+countdown

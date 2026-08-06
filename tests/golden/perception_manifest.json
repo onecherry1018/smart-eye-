@@ -1,0 +1,55 @@
+{
+  "note": "Generated fixtures are integration guards, not real-world accuracy measurements.",
+  "object": [
+    {
+      "path": "tests/golden/generated/object/original.jpg"
+    },
+    {
+      "path": "tests/golden/generated/object/bright.jpg"
+    },
+    {
+      "path": "tests/golden/generated/object/dim.jpg"
+    },
+    {
+      "path": "tests/golden/generated/object/contrast.jpg"
+    },
+    {
+      "path": "tests/golden/generated/object/scaled.jpg"
+    }
+  ],
+  "traffic": [
+    {
+      "path": "tests/golden/generated/traffic/original.jpg"
+    },
+    {
+      "path": "tests/golden/generated/traffic/bright.jpg"
+    },
+    {
+      "path": "tests/golden/generated/traffic/dim.jpg"
+    },
+    {
+      "path": "tests/golden/generated/traffic/contrast.jpg"
+    },
+    {
+      "path": "tests/golden/generated/traffic/scaled.jpg"
+    }
+  ],
+  "ocr": [
+    {
+      "path": "tests/golden/generated/ocr/text_0.png",
+      "expected": "出口"
+    },
+    {
+      "path": "tests/golden/generated/ocr/text_1.png",
+      "expected": "小心"
+    },
+    {
+      "path": "tests/golden/generated/ocr/text_2.png",
+      "expected": "人民币"
+    },
+    {
+      "path": "tests/golden/generated/ocr/text_3.png",
+      "expected": "12345"
+    }
+  ]
+}

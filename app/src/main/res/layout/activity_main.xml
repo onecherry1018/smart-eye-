@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/high_contrast_bg"
+    android:keepScreenOn="true">
+
+    <!-- 全屏相机预览 -->
+    <androidx.camera.view.PreviewView
+        android:id="@+id/preview_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/camera_preview_desc" />
+
+    <!-- 顶部状态栏 -->
+    <LinearLayout
+        android:id="@+id/status_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/status_bar_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <TextView
+            android:id="@+id/tv_mode"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/mode_general"
+            android:textColor="@color/high_contrast_text"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:contentDescription="@string/current_mode_desc" />
+
+        <TextView
+            android:id="@+id/tv_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/status_standby"
+            android:textColor="@color/status_text"
+            android:textSize="14sp"
+            android:contentDescription="@string/current_status_desc" />
+
+    </LinearLayout>
+
+    <!-- 语音播报文字 -->
+    <TextView
+        android:id="@+id/tv_speech"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginBottom="8dp"
+        android:background="@color/speech_bg"
+        android:gravity="center"
+        android:padding="16dp"
+        android:text=""
+        android:textColor="@color/high_contrast_text"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:contentDescription="@string/speech_text_desc"
+        app:layout_constraintBottom_toTopOf="@id/tv_hint" />
+
+    <!-- 底部操作提示 -->
+    <TextView
+        android:id="@+id/tv_hint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="32dp"
+        android:background="@color/hint_bg"
+        android:gravity="center"
+        android:paddingVertical="12dp"
+        android:text="@string/hint_double_tap"
+        android:textColor="@color/high_contrast_text"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:contentDescription="@string/hint_double_tap_desc"
+        app:layout_constraintBottom_toBottomOf="parent" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>

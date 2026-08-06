@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">小智同学</string>
+    <string name="app_description">视障人士智能视觉助手</string>
+
+    <!-- UI 文案 -->
+    <string name="mode_general">通用模式</string>
+    <string name="status_standby">待命中</string>
+    <string name="hint_double_tap">双击切换模式 · 说"小智同学"唤醒我</string>
+
+    <!-- 无障碍 contentDescription -->
+    <string name="camera_preview_desc">相机预览画面</string>
+    <string name="current_mode_desc">当前模式</string>
+    <string name="current_status_desc">当前状态</string>
+    <string name="speech_text_desc">语音播报内容</string>
+    <string name="hint_double_tap_desc">双击屏幕切换播报模式，语音唤醒词为小智同学</string>
+</resources>

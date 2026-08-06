@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 眼睛轮廓 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,32C38,32 24,42 17,54c7,12 21,22 37,22s30,-10 37,-22C84,42 70,32 54,32zM54,68c-7.7,0 -14,-6.3 -14,-14s6.3,-14 14,-14 14,6.3 14,14 -6.3,14 -14,14z" />
+
+    <!-- 瞳孔 -->
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M54,60c-3.3,0 -6,-2.7 -6,-6s2.7,-6 6,-6 6,2.7 6,6 -2.7,6 -6,6z" />
+</vector>

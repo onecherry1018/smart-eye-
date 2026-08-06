@@ -1,0 +1,20 @@
+[
+  {"path": "currency_data/1元/1-1.jpg", "expected": "1元"},
+  {"path": "currency_data/1元/1-10.jpg", "expected": "1元"},
+  {"path": "currency_data/1元/1-100.jpg", "expected": "1元"},
+  {"path": "currency_data/5元/5-1.jpg", "expected": "5元"},
+  {"path": "currency_data/5元/5-10.jpg", "expected": "5元"},
+  {"path": "currency_data/5元/5-11.jpg", "expected": "5元"},
+  {"path": "currency_data/10元/10-1.jpg", "expected": "10元"},
+  {"path": "currency_data/10元/10-10.jpg", "expected": "10元"},
+  {"path": "currency_data/10元/10-100.jpg", "expected": "10元"},
+  {"path": "currency_data/20元/20-1.jpg", "expected": "20元"},
+  {"path": "currency_data/20元/20-10.jpg", "expected": "20元"},
+  {"path": "currency_data/20元/20-100.jpg", "expected": "20元"},
+  {"path": "currency_data/50元/50-1.jpg", "expected": "50元"},
+  {"path": "currency_data/50元/50-10.jpg", "expected": "50元"},
+  {"path": "currency_data/50元/50-100.jpg", "expected": "50元"},
+  {"path": "currency_data/100元/100-1.jpg", "expected": "100元"},
+  {"path": "currency_data/100元/100-10.jpg", "expected": "100元"},
+  {"path": "currency_data/100元/100-100.jpg", "expected": "100元"}
+]

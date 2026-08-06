@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App 主题色 -->
+    <color name="primary">#6200EE</color>
+    <color name="primary_dark">#3700B3</color>
+    <color name="accent">#03DAC5</color>
+    
+    <!-- 状态栏 -->
+    <color name="status_bar_bg">#99000000</color>
+    <color name="status_text">#B3FFFFFF</color>
+    
+    <!-- 提示区域 -->
+    <color name="hint_bg">#CC000000</color>
+    <color name="speech_bg">#CC000000</color>
+    
+    <!-- 无障碍高对比度 -->
+    <color name="high_contrast_text">#FFFFFF</color>
+    <color name="high_contrast_bg">#000000</color>
+</resources>
