@@ -62,7 +62,7 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 | 指令 | 功能 |
 |------|------|
 | "小智同学" | 唤醒（热词） |
-| "通用模式" | 物体检测 + OCR |
+| "通用模式" | 优先进行物体与近距障碍提示 |
 | "过马路" | 信号灯检测 |
 | "读一读" | OCR 朗读 |
 | "看钱" | 货币识别 |
@@ -97,8 +97,7 @@ SmartEye/
 │   │   │   │   └── SceneAnalyzer.kt           # 多模态感知融合
 │   │   │   ├── voice/
 │   │   │   │   ├── VoiceInputManager.kt       # 语音输入
-│   │   │   │   ├── TTSManager.kt              # 语音播报
-│   │   │   │   └── VoiceInputService.kt       # 前台服务
+│   │   │   │   └── TTSManager.kt              # 语音播报
 │   │   │   └── utils/
 │   │   │       ├── DeviceInfo.kt              # 设备算力分级
 │   │   │       └── ResultFusion.kt            # 结果融合

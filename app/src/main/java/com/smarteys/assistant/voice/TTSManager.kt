@@ -137,7 +137,9 @@ class TTSManager(private val context: Context) {
                 if (isSpeaking) {
                     // 新的场景结果覆盖旧的待播结果，绝不累积。
                     pendingNormalText = text
-                } else if (now - lastSpeakTime >= minSpeakInterval) {
+                } else {
+                    // SceneAnalyzer already rate-limits semantic repeats. Dropping a
+                    // fresh result here made the first object announcement disappear.
                     doSpeak(text)
                 }
             }

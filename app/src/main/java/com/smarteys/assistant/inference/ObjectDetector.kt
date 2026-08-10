@@ -29,7 +29,7 @@ class ObjectDetector(private val context: Context) {
     /** YOLOv8n 输入尺寸与阈值 */
     private val inputWidth = 640
     private val inputHeight = 640
-    private val confThreshold = 0.55f
+    private val confThreshold = 0.45f
     private val nmsThreshold = 0.50f
 
     private var isLoaded = false

@@ -28,13 +28,6 @@ class TrafficLightDetector(private val context: Context) {
         val width: Float, val height: Float
     )
 
-    /** YOLO 类别 ID → LightState 映射（3 类：红/绿/黄） */
-    private val classMap = mapOf(
-        0 to LightState.RED,
-        1 to LightState.GREEN,
-        2 to LightState.YELLOW
-    )
-
     private var engine: InferenceEngine? = null
     private var isLoaded = false
     private var inputName = "images"
@@ -46,8 +39,9 @@ class TrafficLightDetector(private val context: Context) {
 
     /** 多帧一致性校验 */
     private val frameBuffer = mutableListOf<TrafficLight>()
-    private val consistencyFrames = 3
+    private val consistencyFrames = 2
     private var lastAnnounced: TrafficLight? = null
+    private var missingFrames = 0
 
     suspend fun load(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -69,8 +63,13 @@ class TrafficLightDetector(private val context: Context) {
         val detections = runDetection(bitmap)
         if (detections.isEmpty()) {
             frameBuffer.clear()
+            missingFrames++
+            // Allow the same colour to be announced again after the camera has
+            // genuinely left one signal and later finds another.
+            if (missingFrames >= consistencyFrames) lastAnnounced = null
             return@withContext null
         }
+        missingFrames = 0
 
         val best = detections.maxByOrNull { it.confidence } ?: return@withContext null
 
@@ -153,7 +152,7 @@ class TrafficLightDetector(private val context: Context) {
 
         // traffic_light-2 输出格式: [1, 7, 3549]（channel-first）
         // 通道 0-3: cx, cy, w, h（416×416 letterbox 输入像素坐标）
-        // 通道 4-6: 3 类 logits（绿/红/黄），取 argmax 得类别
+        // 通道 4-6: 3 类分数（红/绿/黄），取 argmax 得类别
         if (shape.size == 3 && shape[1] == 7L) {
             val numBoxes = shape[2].toInt()
             val stride = numBoxes // 每个通道的偏移步长
@@ -177,7 +176,7 @@ class TrafficLightDetector(private val context: Context) {
                 }
 
                 if (logit < confThreshold) continue
-                val state = classMap[classId] ?: LightState.UNKNOWN
+                val state = lightStateForClassId(classId)
 
                 val left = transform.sourceX(cx - bw / 2f)
                 val top = transform.sourceY(cy - bh / 2f)
@@ -237,15 +236,27 @@ class TrafficLightDetector(private val context: Context) {
     }
 
     fun toSpeechText(light: TrafficLight): String {
-        return when (light.state) {
-            LightState.RED -> "红灯，请等待"
-            LightState.GREEN -> "检测到绿灯，请结合现场情况谨慎判断"
-            LightState.YELLOW -> "黄灯，请注意"
-            LightState.UNKNOWN -> "无法确定信号灯状态，请谨慎"
-        }
+        return speechTextFor(light.state)
     }
 
     fun release() {
         engine?.close(); engine = null; isLoaded = false
+    }
+
+    companion object {
+        /** Must match the exported model metadata: 0=red, 1=green, 2=yellow. */
+        fun lightStateForClassId(classId: Int): LightState = when (classId) {
+            0 -> LightState.RED
+            1 -> LightState.GREEN
+            2 -> LightState.YELLOW
+            else -> LightState.UNKNOWN
+        }
+
+        fun speechTextFor(state: LightState): String = when (state) {
+            LightState.RED -> "红灯，请勿通行"
+            LightState.GREEN -> "检测到绿灯，请确认是行人信号并确认路口安全后通行"
+            LightState.YELLOW -> "黄灯，请注意，暂勿通行"
+            LightState.UNKNOWN -> "无法确定信号灯状态，请勿通行"
+        }
     }
 }

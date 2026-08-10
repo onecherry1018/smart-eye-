@@ -6,4 +6,18 @@
         <item name="android:statusBarColor">@color/high_contrast_bg</item>
         <item name="android:navigationBarColor">@color/high_contrast_bg</item>
     </style>
+
+    <style name="AccessibleModeButton" parent="Widget.AppCompat.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:layout_margin">4dp</item>
+        <item name="android:backgroundTint">@color/control_button</item>
+        <item name="android:textColor">@color/control_button_text</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:paddingHorizontal">4dp</item>
+    </style>
 </resources>

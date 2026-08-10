@@ -3,6 +3,7 @@ package com.smarteys.assistant.scene
 import android.content.Context
 import android.graphics.Bitmap
 import com.smarteys.assistant.inference.*
+import com.smarteys.assistant.utils.ObjectSpatialAdvisor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ class SceneAnalyzer(private val context: Context) {
         val trafficLight: TrafficLightDetector.TrafficLight?,
         val currencyResult: CurrencyRecognizer.CurrencyResult?,
         val speechText: String,
+        val hasCloseObstacle: Boolean,
         val timestamp: Long = System.currentTimeMillis()
     )
 
@@ -36,10 +38,7 @@ class SceneAnalyzer(private val context: Context) {
 
     private var lastAnnounceTime = 0L
     private var lastAnnouncedKey = ""
-    private var candidateKey = ""
-    private var candidateFrames = 0
     private val automaticRepeatInterval = 8_000L
-    private val stableFramesRequired = 2
 
     /** COCO 英文标签仅用于模型内部；播报始终使用中文。 */
     private val speechLabels = mapOf(
@@ -119,17 +118,17 @@ class SceneAnalyzer(private val context: Context) {
         val trafficLight = tlDeferred?.await()
         val currency = curDeferred?.await()
 
-        val speechText = buildSpeechText(mode, objects, textBlocks, trafficLight, currency)
+        val positionedObjects = objects.map { ObjectSpatialAdvisor.position(it, bitmap.width, bitmap.height) }
+        val speechText = buildSpeechText(mode, positionedObjects, textBlocks, trafficLight, currency)
+        val hasCloseObstacle = positionedObjects.any { it.isTooClose }
 
-        SceneResult(mode, objects, textBlocks, trafficLight, currency, speechText)
+        SceneResult(mode, objects, textBlocks, trafficLight, currency, speechText, hasCloseObstacle)
     }
 
     /** 切换场景模式 */
     fun switchMode(mode: SceneMode) {
         currentMode = mode
         _modeFlow.value = mode
-        candidateKey = ""
-        candidateFrames = 0
     }
 
     fun getCurrentMode(): SceneMode = currentMode
@@ -138,7 +137,7 @@ class SceneAnalyzer(private val context: Context) {
     @Synchronized
     private fun buildSpeechText(
         mode: SceneMode,
-        objects: List<ObjectDetector.Detection>,
+        positionedObjects: List<ObjectSpatialAdvisor.PositionedObject>,
         textBlocks: List<OCREngine.TextBlock>,
         trafficLight: TrafficLightDetector.TrafficLight?,
         currency: CurrencyRecognizer.CurrencyResult?
@@ -162,24 +161,28 @@ class SceneAnalyzer(private val context: Context) {
                 }
             }
             SceneMode.FINDING -> {
-                val top = objects
-                    .filter { it.confidence >= 0.60f }
-                    .sortedByDescending { it.confidence }
-                    .distinctBy { it.label }
+                val top = positionedObjects
+                    .filter { it.detection.confidence >= 0.45f }
+                    .sortedByDescending { it.detection.confidence }
+                    .distinctBy { it.detection.label }
                     .take(3)
                 if (top.isNotEmpty()) {
-                    parts.add("发现" + top.joinToString("，") { speechLabel(it.label) })
+                    parts.add(top.joinToString("，") {
+                        "${it.direction.speech}检测到${speechLabel(it.detection.label)}"
+                    } + if (top.any { it.isTooClose }) "，距离较近，请注意" else "")
                 }
             }
             SceneMode.GENERAL -> {
-                // 通用模式：物体 + 文字混合播报
-                val top = objects
-                    .filter { it.confidence >= 0.60f }
-                    .sortedByDescending { it.confidence }
-                    .distinctBy { it.label }
+                // 通用模式优先物体；文字识别只在阅读模式启用，避免拖慢安全反馈。
+                val top = positionedObjects
+                    .filter { it.detection.confidence >= 0.45f }
+                    .sortedByDescending { it.detection.confidence }
+                    .distinctBy { it.detection.label }
                     .take(3)
                 if (top.isNotEmpty()) {
-                    parts.add("检测到：" + top.joinToString("，") { speechLabel(it.label) })
+                    parts.add(top.joinToString("，") {
+                        "${it.direction.speech}检测到${speechLabel(it.detection.label)}"
+                    } + if (top.any { it.isTooClose }) "，距离较近，请注意" else "")
                 }
                 if (textBlocks.isNotEmpty() && textBlocks.any { it.confidence > 0.7f }) {
                     val texts = textBlocks.filter { it.confidence > 0.7f }.take(3)
@@ -193,38 +196,26 @@ class SceneAnalyzer(private val context: Context) {
         val text = parts.joinToString("。")
         if (text.isBlank()) return ""
 
-        val semanticKey = buildSemanticKey(mode, objects, textBlocks, trafficLight, currency)
+        val semanticKey = buildSemanticKey(mode, positionedObjects, textBlocks, trafficLight, currency)
         val now = System.currentTimeMillis()
-        return if (shouldAnnounce(mode, semanticKey, now)) text else ""
+        return if (shouldAnnounce(semanticKey, now)) text else ""
     }
 
-    /** 对通用/找物模式要求连续两帧一致，过滤单帧误检和镜头抖动。 */
-    private fun shouldAnnounce(mode: SceneMode, semanticKey: String, now: Long): Boolean {
+    /** 相同语义在冷却期内不重复播报；新物体或新方位立即播报。 */
+    private fun shouldAnnounce(semanticKey: String, now: Long): Boolean {
         if (semanticKey == lastAnnouncedKey && now - lastAnnounceTime < automaticRepeatInterval) {
             return false
         }
 
-        if (mode == SceneMode.GENERAL || mode == SceneMode.FINDING) {
-            if (semanticKey != candidateKey) {
-                candidateKey = semanticKey
-                candidateFrames = 1
-                return false
-            }
-            candidateFrames++
-            if (candidateFrames < stableFramesRequired) return false
-        }
-
         lastAnnouncedKey = semanticKey
         lastAnnounceTime = now
-        candidateKey = ""
-        candidateFrames = 0
         return true
     }
 
     /** 构建语义去重键：同类型物体集合相同时视为相同内容 */
     private fun buildSemanticKey(
         mode: SceneMode,
-        objects: List<ObjectDetector.Detection>,
+        positionedObjects: List<ObjectSpatialAdvisor.PositionedObject>,
         textBlocks: List<OCREngine.TextBlock>,
         trafficLight: TrafficLightDetector.TrafficLight?,
         currency: CurrencyRecognizer.CurrencyResult?
@@ -233,13 +224,13 @@ class SceneAnalyzer(private val context: Context) {
             SceneMode.CROSSING -> trafficLight?.let { "crossing_${it.state.name}" } ?: ""
             SceneMode.READING -> textBlocks.take(3).joinToString("|") { it.text }
             SceneMode.PAYMENT -> currency?.let { "payment_${it.value}" } ?: ""
-            SceneMode.FINDING -> objects.filter { it.confidence >= 0.60f }
-                .sortedByDescending { it.confidence }.distinctBy { it.label }.take(5)
-                .joinToString("|") { it.label }
+            SceneMode.FINDING -> positionedObjects.filter { it.detection.confidence >= 0.45f }
+                .sortedByDescending { it.detection.confidence }.distinctBy { it.detection.label }.take(5)
+                .joinToString("|") { "${it.direction.name}:${it.detection.label}:${it.isTooClose}" }
             SceneMode.GENERAL -> {
-                val objKey = objects.filter { it.confidence >= 0.60f }
-                    .sortedByDescending { it.confidence }.distinctBy { it.label }.take(5)
-                    .joinToString("|") { it.label }
+                val objKey = positionedObjects.filter { it.detection.confidence >= 0.45f }
+                    .sortedByDescending { it.detection.confidence }.distinctBy { it.detection.label }.take(5)
+                    .joinToString("|") { "${it.direction.name}:${it.detection.label}:${it.isTooClose}" }
                 val textKey = textBlocks.filter { it.confidence > 0.7f }
                     .take(3).joinToString("|") { it.text }
                 "$objKey||$textKey"

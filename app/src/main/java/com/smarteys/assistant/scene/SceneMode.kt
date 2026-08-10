@@ -14,9 +14,11 @@ enum class SceneMode(
     GENERAL(
         displayName = "通用模式",
         voiceCommand = "通用模式",
-        activeModules = setOf(Module.OBJECT_DETECTION, Module.OCR),
+        // OCR is intentionally kept in the explicit reading mode. Running it on
+        // every general-mode frame delays safety-critical object feedback.
+        activeModules = setOf(Module.OBJECT_DETECTION),
         announceIntervalMs = 3000L,
-        description = "实时检测周围物体和文字"
+        description = "实时检测周围物体和障碍物"
     ),
     CROSSING(
         displayName = "过马路模式",

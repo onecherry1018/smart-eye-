@@ -6,12 +6,14 @@ import android.os.Bundle
 import android.view.MotionEvent
 import android.view.GestureDetector
 import android.widget.TextView
+import android.widget.Button
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.GestureDetectorCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.lifecycleScope
 import com.smarteys.assistant.camera.CameraManager
 import com.smarteys.assistant.scene.SceneAnalyzer
@@ -19,6 +21,7 @@ import com.smarteys.assistant.scene.SceneMode
 import com.smarteys.assistant.voice.TTSManager
 import com.smarteys.assistant.voice.VoiceInputManager
 import com.smarteys.assistant.utils.AnalysisGate
+import com.smarteys.assistant.utils.ProximityVibrator
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -43,9 +46,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeText: TextView
     private lateinit var statusText: TextView
     private lateinit var speechText: TextView
-    private val analysisGate = AnalysisGate(1_500L)
+    private val analysisGate = AnalysisGate(500L)
+    private lateinit var proximityVibrator: ProximityVibrator
+    private var appInitialized = false
+    private var activityVisible = false
+    private var voiceConfigured = false
+    private lateinit var modeButtons: Map<SceneMode, Button>
 
-    private val permissions = arrayOf(
+    private val requestedPermissions = arrayOf(
         Manifest.permission.CAMERA,
         Manifest.permission.RECORD_AUDIO
     )
@@ -72,20 +80,24 @@ class MainActivity : AppCompatActivity() {
         ttsManager = TTSManager(this)
         voiceInputManager = VoiceInputManager(this)
         cameraManager = CameraManager(this, previewView)
+        proximityVibrator = ProximityVibrator(this)
+        setupAccessibleControls()
 
         // 检查权限
-        if (hasPermissions()) {
+        if (hasCameraPermission()) {
             initializeApp()
         } else {
-            ActivityCompat.requestPermissions(this, permissions, PERMISSION_REQUEST_CODE)
+            ActivityCompat.requestPermissions(this, requestedPermissions, PERMISSION_REQUEST_CODE)
         }
     }
 
-    private fun hasPermissions(): Boolean {
-        return permissions.all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
-        }
-    }
+    private fun hasCameraPermission() = ContextCompat.checkSelfPermission(
+        this, Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasMicrophonePermission() = ContextCompat.checkSelfPermission(
+        this, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
@@ -93,17 +105,17 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_REQUEST_CODE &&
-            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-        ) {
+        if (requestCode == PERMISSION_REQUEST_CODE && hasCameraPermission()) {
             initializeApp()
         } else {
-            Toast.makeText(this, "需要相机和麦克风权限才能使用", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "需要相机权限才能识别周围环境", Toast.LENGTH_LONG).show()
             finish()
         }
     }
 
     private fun initializeApp() {
+        if (appInitialized) return
+        appInitialized = true
         lifecycleScope.launch {
             // 并行初始化
             val ttsJob = async { ttsManager.initialize() }
@@ -121,7 +133,10 @@ class MainActivity : AppCompatActivity() {
                 onSuccess = {
                     if (ttsOk) {
                         // 监听器会紧接着启动，启动播报中不要包含唤醒词，避免扬声器声音误触发自身。
-                        ttsManager.speak("助手已就绪，当前为通用模式", TTSManager.SpeechPriority.HIGH)
+                        ttsManager.speak(
+                            "助手已就绪，当前为通用模式。识别结果仅供辅助，出行请继续使用盲杖或导盲犬",
+                            TTSManager.SpeechPriority.HIGH
+                        )
                     } else {
                         Toast.makeText(this@MainActivity, "模型已就绪（语音不可用）", Toast.LENGTH_SHORT).show()
                     }
@@ -145,30 +160,40 @@ class MainActivity : AppCompatActivity() {
                     ttsManager.speakImmediately("相机启动失败，请检查相机权限")
                 }
             }
-            cameraManager.targetFps = 1
+            cameraManager.targetFps = 2
             cameraManager.start()
 
-            setupVoiceCommands()
-            voiceInputManager.onError = { message ->
-                runOnUiThread {
-                    statusText.text = "语音不可用"
-                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            if (hasMicrophonePermission()) {
+                setupVoiceCommands()
+                voiceInputManager.onError = { message ->
+                    runOnUiThread {
+                        statusText.text = "语音不可用，可使用屏幕按钮"
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
                 }
+                voiceConfigured = true
+                // 只在应用可见时监听，避免退到后台后继续占用麦克风。
+                if (activityVisible) voiceInputManager.startListening()
+            } else {
+                statusText.text = "麦克风未授权，请使用屏幕按钮"
             }
-            // 回调先就绪再启动监听，避免首次唤醒结果丢失。
-            voiceInputManager.startListening()
         }
 
         // 监听场景模式切换（仅响应显式切换，不响应初始发射）
         lifecycleScope.launch {
             var isFirstEmission = true
             sceneAnalyzer.modeFlow.collectLatest { mode ->
+                modeText.text = mode.displayName
+                updateModeButtonStates(mode)
                 if (isFirstEmission) {
                     isFirstEmission = false
                     return@collectLatest  // 跳过 StateFlow 初始值，避免启动时多余播报
                 }
-                modeText.text = mode.displayName
-                ttsManager.speakImmediately("已切换到${mode.displayName}")
+                val announcement = when (mode) {
+                    SceneMode.CROSSING -> "已切换到过马路模式。仅供辅助，请确认行人信号并结合盲杖、导盲犬和现场路况"
+                    else -> "已切换到${mode.displayName}"
+                }
+                ttsManager.speakImmediately(announcement)
             }
         }
     }
@@ -188,10 +213,12 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(Dispatchers.Default) {
                 try {
                     val result = sceneAnalyzer.analyze(bitmap)
+                    if (result.hasCloseObstacle) proximityVibrator.alert()
                     if (result.speechText.isNotBlank()) {
                         val priority = when (result.mode) {
                             SceneMode.CROSSING, SceneMode.PAYMENT -> TTSManager.SpeechPriority.HIGH
-                            else -> TTSManager.SpeechPriority.NORMAL
+                            else -> if (result.hasCloseObstacle) TTSManager.SpeechPriority.HIGH
+                                else TTSManager.SpeechPriority.NORMAL
                         }
                         withContext(Dispatchers.Main) {
                             speechText.text = result.speechText
@@ -273,8 +300,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchMode(mode: SceneMode) {
+        if (sceneAnalyzer.getCurrentMode() == mode) {
+            ttsManager.speakImmediately("当前已是${mode.displayName}")
+            return
+        }
         cameraManager.toggleFlash(mode == SceneMode.PAYMENT)
         sceneAnalyzer.switchMode(mode)
+    }
+
+    private fun setupAccessibleControls() {
+        modeButtons = mapOf(
+            SceneMode.GENERAL to findViewById(R.id.btn_general),
+            SceneMode.CROSSING to findViewById(R.id.btn_crossing),
+            SceneMode.READING to findViewById(R.id.btn_reading),
+            SceneMode.PAYMENT to findViewById(R.id.btn_payment),
+            SceneMode.FINDING to findViewById(R.id.btn_finding)
+        )
+        modeButtons.forEach { (mode, button) ->
+            button.setOnClickListener { switchMode(mode) }
+        }
+        findViewById<Button>(R.id.btn_repeat).setOnClickListener {
+            if (!ttsManager.repeatLast()) ttsManager.speakImmediately("暂无可重复的播报")
+        }
+        updateModeButtonStates(SceneMode.GENERAL)
+    }
+
+    private fun updateModeButtonStates(currentMode: SceneMode) {
+        modeButtons.forEach { (mode, button) ->
+            val selected = mode == currentMode
+            button.isSelected = selected
+            ViewCompat.setStateDescription(button, if (selected) "当前模式" else null)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        activityVisible = true
+        if (voiceConfigured && hasMicrophonePermission()) voiceInputManager.startListening()
+    }
+
+    override fun onStop() {
+        activityVisible = false
+        if (appInitialized) voiceInputManager.stopListening()
+        super.onStop()
     }
 
     override fun onDestroy() {

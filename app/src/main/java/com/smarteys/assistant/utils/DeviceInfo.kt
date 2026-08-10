@@ -61,7 +61,6 @@ object DeviceInfo {
 
     private fun getTotalRamGB(context: Context): Float {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val mi = android.os.Build.VERSION.SDK_INT >= 23
         val memInfo = ActivityManager.MemoryInfo()
         am.getMemoryInfo(memInfo)
         return memInfo.totalMem / (1024f * 1024f * 1024f)
