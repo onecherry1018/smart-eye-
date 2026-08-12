@@ -1,16 +1,4 @@
 <resources>
     <string name="app_name">小智同学</string>
 
-    <!-- UI 文案 -->
-    <string name="mode_general">通用模式</string>
-    <string name="status_standby">待命中</string>
-    <string name="hint_double_tap">可使用下方按钮，或说“小智同学”后发出指令</string>
-    <string name="action_general">通用</string>
-    <string name="action_crossing">过马路</string>
-    <string name="action_reading">读文字</string>
-    <string name="action_payment">看钱</string>
-    <string name="action_finding">找物品</string>
-    <string name="action_repeat">重复播报</string>
-
-    <!-- 无障碍 contentDescription -->
 </resources>

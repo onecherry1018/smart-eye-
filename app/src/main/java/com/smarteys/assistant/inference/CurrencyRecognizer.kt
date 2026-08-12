@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * 货币面额识别器。
- * MobileNet V4 分类 + OCR 编码双重验证。
+ * MobileNet V4 多视图分类与连续帧确认。
  * 支持人民币（可扩展美元/欧元等）。
  */
 class CurrencyRecognizer(private val context: Context) {
@@ -33,12 +33,12 @@ class CurrencyRecognizer(private val context: Context) {
     )
 
     private var clsEngine: InferenceEngine? = null
-    private var ocrEngine: OCREngine? = null
     private var isLoaded = false
     private var inputName = "input"
 
     // MobileNet V4 输入尺寸
     private val inputSize = 224
+    private val recentCandidates = ArrayDeque<CurrencyResult>()
 
     suspend fun load(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -53,9 +53,6 @@ class CurrencyRecognizer(private val context: Context) {
             ))
             clsEngine?.getInputInfo()?.keys?.firstOrNull()?.let { inputName = it }
 
-            ocrEngine = OCREngine(context)
-            ocrEngine?.load()
-
             isLoaded = true
         }
     }
@@ -63,48 +60,49 @@ class CurrencyRecognizer(private val context: Context) {
     suspend fun recognize(bitmap: Bitmap): CurrencyResult? = withContext(Dispatchers.IO) {
         if (!isLoaded) return@withContext null
 
-        val clsResult = runClassification(bitmap) ?: return@withContext null
-
-        // OCR 辅助验证
-        val ocrText = ocrEngine?.recognize(bitmap)
-            ?.joinToString("") { it.text }
-            ?.replace("\\s".toRegex(), "") ?: ""
-
-        val expectedDigit = clsResult.denomination.replace("元", "")
-        val ocrConfirms = ocrText.contains(expectedDigit)
-
-        val finalConfidence = if (ocrConfirms) {
-            (clsResult.confidence * 0.7f + 0.3f).coerceAtMost(1f)
-        } else {
-            clsResult.confidence * 0.9f
+        val candidate = runClassification(bitmap)
+        if (candidate == null) {
+            recentCandidates.clear()
+            return@withContext null
         }
-
-        return@withContext clsResult.copy(confidence = finalConfidence)
+        recentCandidates.addLast(candidate)
+        while (recentCandidates.size > 3) recentCandidates.removeFirst()
+        val matching = recentCandidates.count { it.denomination == candidate.denomination }
+        return@withContext if (matching >= 2) candidate else null
     }
 
     private fun runClassification(bitmap: Bitmap): CurrencyResult? {
         val eng = clsEngine ?: return null
 
         try {
-            val scaled = Bitmap.createScaledBitmap(bitmap, inputSize, inputSize, true)
-            val inputTensor = preprocess(scaled)
-            scaled.recycle()
-
-            inputTensor.use { tensor ->
-                val res = eng.run(mapOf(inputName to tensor)).getOrNull() ?: return null
-                res.use {
-                    val outputName = eng.getOutputInfo().keys.firstOrNull() ?: return null
-                    val output = it.get(outputName).orElse(null) as? OnnxTensor ?: return null
-                    val (label, confidence) = softmaxDecode(output)
-                    if (label == null) return null
-                    return CurrencyResult(
-                        type = CurrencyType.CNY,
-                        denomination = label,
-                        value = cnyValues[label] ?: 0f,
-                        confidence = confidence
-                    )
+            val views = listOf(1.0f, 0.88f, 0.76f).map { scale -> centerCrop(bitmap, scale) }
+            val averagedScores = FloatArray(cnyLabels.size)
+            try {
+                for (view in views) {
+                    val scaled = Bitmap.createScaledBitmap(view, inputSize, inputSize, true)
+                    val inputTensor = preprocess(scaled)
+                    scaled.recycle()
+                    inputTensor.use { tensor ->
+                        val res = eng.run(mapOf(inputName to tensor)).getOrNull() ?: return null
+                        res.use {
+                            val outputName = eng.getOutputInfo().keys.firstOrNull() ?: return null
+                            val output = it.get(outputName).orElse(null) as? OnnxTensor ?: return null
+                            val scores = softmaxScores(output) ?: return null
+                            scores.indices.forEach { index -> averagedScores[index] += scores[index] / views.size }
+                        }
+                    }
                 }
+            } finally {
+                views.filter { it !== bitmap }.forEach { it.recycle() }
             }
+
+            val ranked = averagedScores.indices.sortedByDescending { averagedScores[it] }
+            val bestIndex = ranked.firstOrNull() ?: return null
+            val bestScore = averagedScores[bestIndex]
+            val margin = bestScore - averagedScores[ranked.getOrElse(1) { bestIndex }]
+            if (bestScore < 0.65f || margin < 0.20f) return null
+            val label = cnyLabels[bestIndex]
+            return CurrencyResult(CurrencyType.CNY, label, cnyValues[label] ?: 0f, bestScore)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -143,13 +141,13 @@ class CurrencyRecognizer(private val context: Context) {
     /**
      * Softmax 解码：argmax → label + confidence
      */
-    private fun softmaxDecode(tensor: OnnxTensor): Pair<String?, Float> {
+    private fun softmaxScores(tensor: OnnxTensor): FloatArray? {
         val shape = tensor.info.shape
         val data = tensor.floatBuffer
 
         // 处理 [1, num_classes] 或 [num_classes] 两种格式
         val numClasses = if (shape.size >= 2) shape[1].toInt() else shape[0].toInt()
-        if (numClasses != cnyLabels.size) return Pair(null, 0f)
+        if (numClasses != cnyLabels.size) return null
 
         // Softmax 归一化
         val scores = FloatArray(numClasses)
@@ -166,18 +164,17 @@ class CurrencyRecognizer(private val context: Context) {
             sumExp += scores[i]
         }
 
-        var maxIdx = -1
-        var maxScore = 0f
         for (i in 0 until numClasses) {
             scores[i] /= sumExp
-            if (scores[i] > maxScore) {
-                maxScore = scores[i]
-                maxIdx = i
-            }
         }
+        return scores
+    }
 
-        if (maxIdx < 0 || maxIdx >= cnyLabels.size) return Pair(null, 0f)
-        return Pair(cnyLabels[maxIdx], maxScore)
+    private fun centerCrop(bitmap: Bitmap, scale: Float): Bitmap {
+        if (scale >= 0.999f) return bitmap
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createBitmap(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height)
     }
 
     fun toSpeechText(result: CurrencyResult): String {
@@ -187,7 +184,7 @@ class CurrencyRecognizer(private val context: Context) {
 
     fun release() {
         clsEngine?.close(); clsEngine = null
-        ocrEngine?.release(); ocrEngine = null
+        recentCandidates.clear()
         cnyLabels = emptyList()
         isLoaded = false
     }

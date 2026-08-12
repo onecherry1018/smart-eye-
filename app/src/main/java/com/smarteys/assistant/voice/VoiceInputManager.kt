@@ -182,10 +182,11 @@ class VoiceInputManager(private val context: Context) {
 
     private fun processAudioChunk(audioData: ShortArray) {
         val rec = recognizer ?: return
-        when (_state.value) {
-            State.LISTENING -> processWakeWord(rec, audioData)
-            State.WAKED, State.RECOGNIZING -> processCommand(rec, audioData)
-            else -> Unit
+        // Every active state checks for the wake phrase. Saying it again always
+        // abandons the old/incomplete command and starts a fresh command window.
+        if (_state.value == State.LISTENING) processWakeWord(rec, audioData)
+        else if (_state.value == State.WAKED || _state.value == State.RECOGNIZING) {
+            processCommand(rec, audioData)
         }
     }
 
@@ -213,6 +214,11 @@ class VoiceInputManager(private val context: Context) {
 
         if (hasFinalResult) {
             val finalText = resultText(rec.result, "text")
+            if (containsWakeWord(finalText)) {
+                Log.i(TAG, "Wake word restarted command in final result: $finalText")
+                onWakeDetected(forceRestart = true)
+                return
+            }
             if (finalText.isNotBlank()) {
                 appendFinalText(finalText)
                 pendingPartialText = ""
@@ -221,6 +227,11 @@ class VoiceInputManager(private val context: Context) {
             }
         } else {
             val partialText = resultText(rec.partialResult, "partial")
+            if (containsWakeWord(partialText)) {
+                Log.i(TAG, "Wake word restarted command in partial result: $partialText")
+                onWakeDetected(forceRestart = true)
+                return
+            }
             if (partialText.isNotBlank() && partialText != pendingPartialText) {
                 pendingPartialText = partialText
                 lastSpeechTime = now
@@ -254,8 +265,8 @@ class VoiceInputManager(private val context: Context) {
         collectedText.append(text)
     }
 
-    private fun onWakeDetected() {
-        if (_state.value != State.LISTENING) return
+    private fun onWakeDetected(forceRestart: Boolean = false) {
+        if (!forceRestart && _state.value != State.LISTENING) return
 
         // 清除包含唤醒词的识别上下文，避免把“小智同学”再当成一条未知指令。
         recognizer?.reset()

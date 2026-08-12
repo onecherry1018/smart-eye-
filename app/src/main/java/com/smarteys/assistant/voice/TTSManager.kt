@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
 import java.util.Locale
 import java.util.UUID
+import java.util.ArrayDeque
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -31,6 +32,7 @@ class TTSManager(private val context: Context) {
     private var isSpeaking = false
     private var activeUtteranceId: String? = null
     private var pendingNormalText: String? = null
+    private val pendingImportantTexts = ArrayDeque<String>()
     private var lastSpeakTime = 0L
     private var lastAcceptedText = ""
     private var lastAcceptedTime = 0L
@@ -128,7 +130,7 @@ class TTSManager(private val context: Context) {
                 pendingNormalText = null
                 lastAcceptedText = text
                 lastAcceptedTime = now
-                interruptAndSpeak(text)
+                enqueueCompleteUtterance(text)
             }
 
             SpeechPriority.NORMAL -> {
@@ -154,7 +156,7 @@ class TTSManager(private val context: Context) {
         }
     }
 
-    /** 用于明确的用户交互反馈，可打断普通场景播报。 */
+    /** 用于明确的用户交互反馈；等待当前完整句结束，不截断语音。 */
     fun speakImmediately(text: String) {
         if (!isInitialized) {
             Toast.makeText(context, "语音播报未就绪，请检查中文语音包是否已安装", Toast.LENGTH_SHORT).show()
@@ -162,8 +164,11 @@ class TTSManager(private val context: Context) {
         }
         if (text.isBlank()) return
         pendingNormalText = null
-        interruptAndSpeak(text)
+        enqueueCompleteUtterance(text)
     }
+
+    /** 明确表达“当前句完成后播报”的调用入口。 */
+    fun speakAfterCurrent(text: String) = speakImmediately(text)
 
     /** 重复最近一次场景识别播报；交互提示本身不会覆盖该内容。 */
     fun repeatLast(): Boolean {
@@ -172,11 +177,14 @@ class TTSManager(private val context: Context) {
         return true
     }
 
-    private fun interruptAndSpeak(text: String) {
-        tts?.stop()
-        activeUtteranceId = null
-        isSpeaking = false
-        doSpeak(text)
+    private fun enqueueCompleteUtterance(text: String) {
+        if (!isSpeaking) {
+            doSpeak(text)
+            return
+        }
+        // Important interaction feedback is ordered and never replaces another
+        // important sentence. This guarantees sentence boundaries are respected.
+        if (pendingImportantTexts.lastOrNull() != text) pendingImportantTexts.addLast(text)
     }
 
     private fun doSpeak(text: String) {
@@ -196,14 +204,18 @@ class TTSManager(private val context: Context) {
             if (utteranceId == null || utteranceId != activeUtteranceId) return@post
             activeUtteranceId = null
             isSpeaking = false
-            val next = pendingNormalText
-            pendingNormalText = null
+            val next = if (pendingImportantTexts.isNotEmpty()) {
+                pendingImportantTexts.removeFirst()
+            } else {
+                pendingNormalText.also { pendingNormalText = null }
+            }
             if (next != null && isInitialized) doSpeak(next)
         }
     }
 
     fun stop() {
         pendingNormalText = null
+        pendingImportantTexts.clear()
         activeUtteranceId = null
         tts?.stop()
         isSpeaking = false
@@ -226,6 +238,7 @@ class TTSManager(private val context: Context) {
 
     fun release() {
         pendingNormalText = null
+        pendingImportantTexts.clear()
         activeUtteranceId = null
         scope.cancel()
         tts?.stop()

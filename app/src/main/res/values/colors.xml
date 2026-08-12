@@ -1,16 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 状态栏 -->
-    <color name="status_bar_bg">#99000000</color>
-    <color name="status_text">#B3FFFFFF</color>
-    
-    <!-- 提示区域 -->
-    <color name="speech_bg">#CC000000</color>
-    
-    <!-- 无障碍高对比度 -->
-    <color name="high_contrast_text">#FFFFFF</color>
     <color name="high_contrast_bg">#000000</color>
-    <color name="control_bg">#E6000000</color>
-    <color name="control_button">#FFCC00</color>
-    <color name="control_button_text">#000000</color>
 </resources>
