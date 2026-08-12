@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private var appInitialized = false
     private var activityVisible = false
     private var voiceConfigured = false
+    @Volatile private var voiceCommandActive = false
 
     private val requestedPermissions = arrayOf(
         Manifest.permission.CAMERA,
@@ -189,6 +190,10 @@ class MainActivity : AppCompatActivity() {
      */
     private fun setupFramePipeline() {
         cameraManager.onFrameAvailable = frameCallback@{ bitmap ->
+            if (voiceCommandActive) {
+                bitmap.recycle()
+                return@frameCallback
+            }
             val now = System.currentTimeMillis()
             if (!analysisGate.tryAcquire(now)) {
                 bitmap.recycle()
@@ -198,6 +203,8 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(Dispatchers.Default) {
                 try {
                     val result = sceneAnalyzer.analyze(bitmap)
+                    // 推理期间可能刚好检测到唤醒词；此时丢弃该帧全部结果。
+                    if (voiceCommandActive) return@launch
                     if (result.hasCloseObstacle) proximityVibrator.alert()
                     if (result.speechText.isNotBlank()) {
                         val priority = when (result.mode) {
@@ -226,8 +233,13 @@ class MainActivity : AppCompatActivity() {
      */
     private fun setupVoiceCommands() {
         voiceInputManager.onWakeWordDetected = {
-            // 唤醒反馈：提示用户正在聆听
-            ttsManager.speakAfterCurrent("我在")
+            // 唤醒后，场景推理和所有播报立即停止，只监听用户的新指令。
+            voiceCommandActive = true
+            ttsManager.pauseForVoiceCommand()
+            ttsManager.speakAfterCurrent("我在，请说")
+        }
+        voiceInputManager.onCommandSessionFinished = {
+            voiceCommandActive = false
         }
         voiceInputManager.onCommandRecognized = { command ->
             lifecycleScope.launch {
@@ -286,7 +298,9 @@ class MainActivity : AppCompatActivity() {
             ttsManager.speakImmediately("当前已是${mode.displayName}")
             return
         }
-        cameraManager.toggleFlash(mode == SceneMode.PAYMENT)
+        // Do not force the torch in payment mode: close-range banknotes easily
+        // develop glare that hides denomination features.
+        cameraManager.toggleFlash(false)
         sceneAnalyzer.switchMode(mode)
     }
 

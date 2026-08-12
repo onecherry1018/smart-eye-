@@ -23,7 +23,8 @@ SPLIT_PATH = CHECKPOINT_DIR / "currency_split.json"
 REPORT_PATH = CHECKPOINT_DIR / "currency_evaluation.json"
 
 IMAGE_SIZE = 224
-EXPECTED_CLASSES = 6
+VALID_CLASSES = {"1元", "5元", "10元", "20元", "50元", "100元"}
+NON_CURRENCY_CLASS = "非纸币"
 SEED = 42
 
 
@@ -36,8 +37,8 @@ def seed_everything(torch_module) -> None:
 
 def class_names_from_data(data_dir: Path) -> list[str]:
     names = sorted(entry.name for entry in os.scandir(data_dir) if entry.is_dir())
-    if len(names) != EXPECTED_CLASSES:
-        raise ValueError(f"Expected {EXPECTED_CLASSES} classes, found {len(names)}: {names}")
+    if set(names) not in (VALID_CLASSES, VALID_CLASSES | {NON_CURRENCY_CLASS}):
+        raise ValueError(f"Expected six RMB classes with optional 非纸币, found: {names}")
     return names
 
 
@@ -53,20 +54,33 @@ def build_model(models, nn, num_classes: int, pretrained: bool):
     return model
 
 
+def capture_group(path: str) -> str:
+    """New captures use SESSION__... names; legacy images remain individual groups."""
+    stem = Path(path).stem
+    return stem.split("__", 1)[0] if "__" in stem else stem
+
+
 def stratified_split(samples, class_names: list[str]):
-    """Create a deterministic 70/15/15 split independently within each class."""
-    by_class = {index: [] for index in range(len(class_names))}
+    """Create a deterministic 70/15/15 split without leaking capture bursts."""
+    by_class = {index: {} for index in range(len(class_names))}
     for index, (_, label) in enumerate(samples):
-        by_class[label].append(index)
+        group = capture_group(samples[index][0])
+        by_class[label].setdefault(group, []).append(index)
     train_indices, validation_indices, test_indices = [], [], []
     rng = random.Random(SEED)
-    for label, indices in by_class.items():
-        rng.shuffle(indices)
-        train_end = int(len(indices) * 0.70)
-        validation_end = train_end + int(len(indices) * 0.15)
-        train_indices.extend(indices[:train_end])
-        validation_indices.extend(indices[train_end:validation_end])
-        test_indices.extend(indices[validation_end:])
+    for label, grouped in by_class.items():
+        groups = list(grouped.values())
+        if len(groups) < 3:
+            raise ValueError(
+                f"{class_names[label]} only has {len(groups)} capture batch(es); "
+                "collect at least 3 sessions so train/validation/test do not share a burst"
+            )
+        rng.shuffle(groups)
+        train_end = min(max(1, int(len(groups) * 0.70)), len(groups) - 2)
+        validation_end = min(max(train_end + 1, train_end + int(len(groups) * 0.15)), len(groups) - 1)
+        train_indices.extend(i for group in groups[:train_end] for i in group)
+        validation_indices.extend(i for group in groups[train_end:validation_end] for i in group)
+        test_indices.extend(i for group in groups[validation_end:] for i in group)
     rng.shuffle(train_indices)
     rng.shuffle(validation_indices)
     rng.shuffle(test_indices)

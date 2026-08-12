@@ -22,4 +22,12 @@ class CurrencyLabelsTest {
             CurrencyLabels.parse(sequenceOf("1元", "5元"))
         }
     }
+
+    @Test
+    fun acceptsNonCurrencyClass() {
+        val labels = CurrencyLabels.parse(
+            sequenceOf("100元", "10元", "1元", "20元", "50元", "5元", "非纸币")
+        )
+        assertEquals("非纸币", labels.last())
+    }
 }

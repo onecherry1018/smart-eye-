@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import android.content.Context
 import android.graphics.Bitmap
 import com.smarteys.assistant.utils.ModelAssets
+import com.smarteys.assistant.utils.CurrencyFraming
 import kotlinx.coroutines.*
 import kotlin.math.exp
 import java.io.File
@@ -38,7 +39,6 @@ class CurrencyRecognizer(private val context: Context) {
 
     // MobileNet V4 输入尺寸
     private val inputSize = 224
-    private val recentCandidates = ArrayDeque<CurrencyResult>()
 
     suspend fun load(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -60,23 +60,17 @@ class CurrencyRecognizer(private val context: Context) {
     suspend fun recognize(bitmap: Bitmap): CurrencyResult? = withContext(Dispatchers.IO) {
         if (!isLoaded) return@withContext null
 
-        val candidate = runClassification(bitmap)
-        if (candidate == null) {
-            recentCandidates.clear()
-            return@withContext null
-        }
-        recentCandidates.addLast(candidate)
-        while (recentCandidates.size > 3) recentCandidates.removeFirst()
-        val matching = recentCandidates.count { it.denomination == candidate.denomination }
-        return@withContext if (matching >= 2) candidate else null
+        return@withContext runClassification(bitmap)
     }
 
     private fun runClassification(bitmap: Bitmap): CurrencyResult? {
         val eng = clsEngine ?: return null
 
         try {
-            val views = listOf(1.0f, 0.88f, 0.76f).map { scale -> centerCrop(bitmap, scale) }
-            val averagedScores = FloatArray(cnyLabels.size)
+            // A phone frame is usually portrait while a banknote is landscape.
+            // Crop three central horizontal bands instead of squashing the full frame.
+            val views = listOf(0.82f, 1.0f, 1.22f).map { scale -> banknoteCrop(bitmap, scale) }
+            val scoreSets = mutableListOf<FloatArray>()
             try {
                 for (view in views) {
                     val scaled = Bitmap.createScaledBitmap(view, inputSize, inputSize, true)
@@ -88,7 +82,7 @@ class CurrencyRecognizer(private val context: Context) {
                             val outputName = eng.getOutputInfo().keys.firstOrNull() ?: return null
                             val output = it.get(outputName).orElse(null) as? OnnxTensor ?: return null
                             val scores = softmaxScores(output) ?: return null
-                            scores.indices.forEach { index -> averagedScores[index] += scores[index] / views.size }
+                            scoreSets.add(scores)
                         }
                     }
                 }
@@ -96,12 +90,21 @@ class CurrencyRecognizer(private val context: Context) {
                 views.filter { it !== bitmap }.forEach { it.recycle() }
             }
 
-            val ranked = averagedScores.indices.sortedByDescending { averagedScores[it] }
-            val bestIndex = ranked.firstOrNull() ?: return null
-            val bestScore = averagedScores[bestIndex]
-            val margin = bestScore - averagedScores[ranked.getOrElse(1) { bestIndex }]
-            if (bestScore < 0.65f || margin < 0.20f) return null
+            val winners = scoreSets.map { scores -> scores.indices.maxBy { scores[it] } }
+            val bestIndex = winners.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+            // Two of three framing scales must independently agree. This is fast
+            // enough for a glance but rejects a single unstable crop.
+            if (winners.count { it == bestIndex } < 2) return null
+            val agreeingScores = scoreSets.filter { scores -> scores.indices.maxBy { scores[it] } == bestIndex }
+            val bestScore = agreeingScores.map { it[bestIndex] }.average().toFloat()
+            val averageScores = FloatArray(cnyLabels.size) { index ->
+                agreeingScores.map { it[index] }.average().toFloat()
+            }
+            val secondScore = averageScores.indices.filter { it != bestIndex }
+                .maxOfOrNull { averageScores[it] } ?: 0f
+            if (bestScore < 0.42f || bestScore - secondScore < 0.06f) return null
             val label = cnyLabels[bestIndex]
+            if (label == CurrencyLabels.NON_CURRENCY_LABEL) return null
             return CurrencyResult(CurrencyType.CNY, label, cnyValues[label] ?: 0f, bestScore)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -170,11 +173,9 @@ class CurrencyRecognizer(private val context: Context) {
         return scores
     }
 
-    private fun centerCrop(bitmap: Bitmap, scale: Float): Bitmap {
-        if (scale >= 0.999f) return bitmap
-        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        return Bitmap.createBitmap(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height)
+    private fun banknoteCrop(bitmap: Bitmap, heightScale: Float): Bitmap {
+        val crop = CurrencyFraming.centralBanknoteCrop(bitmap.width, bitmap.height, heightScale)
+        return Bitmap.createBitmap(bitmap, crop.left, crop.top, crop.width, crop.height)
     }
 
     fun toSpeechText(result: CurrencyResult): String {
@@ -184,7 +185,6 @@ class CurrencyRecognizer(private val context: Context) {
 
     fun release() {
         clsEngine?.close(); clsEngine = null
-        recentCandidates.clear()
         cnyLabels = emptyList()
         isLoaded = false
     }

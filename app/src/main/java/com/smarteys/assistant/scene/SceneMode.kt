@@ -37,7 +37,7 @@ enum class SceneMode(
     PAYMENT(
         displayName = "付款模式",
         voiceCommand = "看钱",
-        activeModules = setOf(Module.CURRENCY),
+        activeModules = setOf(Module.CURRENCY, Module.OCR),
         announceIntervalMs = 0L,     // 识别后播报
         description = "识别货币面额"
     ),

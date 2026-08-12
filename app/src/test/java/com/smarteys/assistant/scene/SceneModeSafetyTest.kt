@@ -14,7 +14,7 @@ class SceneModeSafetyTest {
     @Test fun specializedModesRunOnlyTheirRequiredModel() {
         assertEquals(setOf(SceneMode.Module.TRAFFIC_LIGHT), SceneMode.CROSSING.activeModules)
         assertEquals(setOf(SceneMode.Module.OCR), SceneMode.READING.activeModules)
-        assertEquals(setOf(SceneMode.Module.CURRENCY), SceneMode.PAYMENT.activeModules)
+        assertEquals(setOf(SceneMode.Module.CURRENCY, SceneMode.Module.OCR), SceneMode.PAYMENT.activeModules)
         assertTrue(SceneMode.Module.OBJECT_DETECTION in SceneMode.FINDING.activeModules)
     }
 }

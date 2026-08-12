@@ -102,6 +102,7 @@ class VoiceInputManager(private val context: Context) {
 
     var onWakeWordDetected: (() -> Unit)? = null
     var onCommandRecognized: ((VoiceCommand) -> Unit)? = null
+    var onCommandSessionFinished: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
 
     /** 初始化模型并开始监听。StorageService 的参数顺序为 assets 路径、存储目录。 */
@@ -283,6 +284,7 @@ class VoiceInputManager(private val context: Context) {
         pendingPartialText = ""
         recognizer?.reset()
         _state.value = State.LISTENING
+        onCommandSessionFinished?.invoke()
     }
 
     private fun containsWakeWord(text: String): Boolean {

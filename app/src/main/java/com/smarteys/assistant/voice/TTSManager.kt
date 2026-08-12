@@ -170,6 +170,15 @@ class TTSManager(private val context: Context) {
     /** 明确表达“当前句完成后播报”的调用入口。 */
     fun speakAfterCurrent(text: String) = speakImmediately(text)
 
+    /** 唤醒词触发时立即静音，清除尚未播放的内容，但保留“重复播报”的历史。 */
+    fun pauseForVoiceCommand() {
+        pendingNormalText = null
+        pendingImportantTexts.clear()
+        activeUtteranceId = null
+        tts?.stop()
+        isSpeaking = false
+    }
+
     /** 重复最近一次场景识别播报；交互提示本身不会覆盖该内容。 */
     fun repeatLast(): Boolean {
         val text = lastRepeatableText ?: return false

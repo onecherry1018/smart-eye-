@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.smarteys.assistant.inference.*
 import com.smarteys.assistant.utils.ObjectSpatialAdvisor
+import com.smarteys.assistant.utils.CurrencyOcrFusion
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,7 +117,12 @@ class SceneAnalyzer(private val context: Context) {
         val objects = objDeferred?.await() ?: emptyList()
         val textBlocks = ocrDeferred?.await() ?: emptyList()
         val trafficLight = tlDeferred?.await()
-        val currency = curDeferred?.await()
+        val classifierCurrency = curDeferred?.await()
+        val currency = if (mode == SceneMode.PAYMENT) {
+            CurrencyOcrFusion.fuse(classifierCurrency, CurrencyOcrFusion.extract(textBlocks))
+        } else {
+            classifierCurrency
+        }
 
         val positionedObjects = objects.map { ObjectSpatialAdvisor.position(it, bitmap.width, bitmap.height) }
         val speechText = buildSpeechText(mode, positionedObjects, textBlocks, trafficLight, currency)
