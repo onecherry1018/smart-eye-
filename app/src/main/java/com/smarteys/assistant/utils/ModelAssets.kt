@@ -60,10 +60,21 @@ object ModelAssets {
         if (destFile.exists() && destFile.length() == assetSize) return
 
         destFile.parentFile?.mkdirs()
+        val tempFile = File(destFile.parentFile, "${destFile.name}.copying")
         context.assets.open(assetPath).use { input ->
-            FileOutputStream(destFile).use { output ->
+            FileOutputStream(tempFile, false).use { output ->
                 input.copyTo(output)
+                output.fd.sync()
             }
+        }
+        check(tempFile.length() == assetSize) { "模型资源复制不完整：$assetPath" }
+        if (destFile.exists() && !destFile.delete()) {
+            tempFile.delete()
+            error("无法替换旧模型资源：$assetPath")
+        }
+        if (!tempFile.renameTo(destFile)) {
+            tempFile.delete()
+            error("无法安装模型资源：$assetPath")
         }
     }
 

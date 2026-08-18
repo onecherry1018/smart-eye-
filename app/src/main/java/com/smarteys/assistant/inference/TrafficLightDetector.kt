@@ -50,7 +50,9 @@ class TrafficLightDetector(private val context: Context) {
             engine = InferenceEngine.create(context, InferenceEngine.Config(
                 modelPath = modelPath,
                 useGPU = true,
-                useNPU = true
+                // 三星等设备的 NNAPI 驱动对该 YOLO 图支持不完整，创建 Session
+                // 可能直接失败。CPU 执行在所有支持的 Android 版本上更稳定。
+                useNPU = false
             ))
             engine?.getInputInfo()?.keys?.firstOrNull()?.let { inputName = it }
             isLoaded = true

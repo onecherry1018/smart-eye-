@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
+import org.json.JSONArray
 import org.vosk.Model
 import org.vosk.Recognizer
 import org.vosk.android.StorageService
@@ -31,7 +33,7 @@ class VoiceInputManager(private val context: Context) {
         private const val MODEL_ASSET_PATH = "vosk-model-small-cn-0.22"
         private const val MODEL_STORAGE_DIR = "vosk-model"
         private const val COMMAND_TIMEOUT_SEC = 5
-        private const val SILENCE_TIMEOUT_SEC = 1.5f
+        private const val SILENCE_TIMEOUT_SEC = 0.8f
         private const val CHUNK_MS = 200
     }
 
@@ -69,10 +71,13 @@ class VoiceInputManager(private val context: Context) {
     private var recognizer: Recognizer? = null
     private var audioRecord: AudioRecord? = null
     private var scope = newScope()
+    /** Vosk 和 AudioRecord 都含原生句柄，读取、识别与释放绝不能并发。 */
+    private val nativeResourceLock = Any()
     @Volatile private var isRunning = false
 
     private var wakeTime = 0L
     private var lastSpeechTime = 0L
+    @Volatile private var commandCaptureEnabled = false
     private val collectedText = StringBuilder()
     private var pendingPartialText = ""
 
@@ -87,18 +92,38 @@ class VoiceInputManager(private val context: Context) {
         chunkSamples * 2
     )
 
-    private val wakePhrases = setOf("小智同学", "小智同學", "小志同学", "小志同學")
-
-    private val commandKeywords = mapOf(
-        "通用模式" to Intent.MODE_GENERAL,
-        "过马路" to Intent.MODE_CROSSING,
-        "读一读" to Intent.MODE_READING,
-        "看钱" to Intent.MODE_PAYMENT,
-        "找" to Intent.FIND_OBJECT,
-        "再说一遍" to Intent.REPEAT,
-        "详细描述" to Intent.DESCRIBE,
-        "帮助" to Intent.HELP
+    // Vosk 对“智/志/知”和“同学/同鞋”的混淆很常见，离线唤醒需要覆盖这些稳定误识别。
+    private val wakePhrases = setOf(
+        "小智同学", "小智同學", "小志同学", "小志同學",
+        "小知同学", "小知同學", "小智同鞋", "小志同鞋", "小知同鞋"
     )
+
+    /** 限定语法可显著减少中文小模型在重新打开后受环境播报干扰产生的漂移。 */
+    private val wakeGrammar = JSONArray(
+        listOf(
+            "小智 同学", "小志 同学", "小知 同学",
+            "小智 同鞋", "小志 同鞋", "小知 同鞋", "[unk]"
+        )
+    ).toString()
+
+    private val commandKeywords = listOf(
+        listOf("通用模式", "通用", "普通模式", "日常模式") to Intent.MODE_GENERAL,
+        listOf("过马路模式", "过马路", "过街模式", "红绿灯模式", "红绿灯") to Intent.MODE_CROSSING,
+        listOf("阅读模式", "读一读", "读文字", "念一下") to Intent.MODE_READING,
+        listOf("付款模式", "支付模式", "看钱", "识别钱", "识别纸币") to Intent.MODE_PAYMENT,
+        listOf("找东西模式", "寻找模式", "找东西") to Intent.MODE_FINDING,
+        listOf("再说一遍", "重复一遍", "重复播报") to Intent.REPEAT,
+        listOf("详细描述", "详细模式") to Intent.DESCRIBE,
+        listOf("帮助", "有什么功能", "指令列表") to Intent.HELP,
+        listOf("找", "寻找") to Intent.FIND_OBJECT
+    )
+
+    private val commandGrammar = JSONArray(
+        commandKeywords.flatMap { it.first }.flatMap { phrase ->
+            // 同时提供连续词和逐字空格形式，兼容 Vosk 中文词典的不同切分。
+            listOf(phrase, phrase.toCharArray().joinToString(" "))
+        }.distinct() + "[unk]"
+    ).toString()
 
     var onWakeWordDetected: (() -> Unit)? = null
     var onCommandRecognized: ((VoiceCommand) -> Unit)? = null
@@ -116,35 +141,51 @@ class VoiceInputManager(private val context: Context) {
         scope.launch {
             try {
                 val loadedModel = unpackModel()
-                model = loadedModel
-                recognizer = Recognizer(loadedModel, sampleRate.toFloat()).apply {
-                    setWords(true)
-                    setPartialWords(true)
-                }
+                synchronized(nativeResourceLock) {
+                    // 模型解压期间 Activity 可能已经进入后台；此时不能再创建原生句柄。
+                    if (!isRunning || !isActive) {
+                        loadedModel.close()
+                        return@synchronized
+                    }
+                    model = loadedModel
+                    recognizer = Recognizer(loadedModel, sampleRate.toFloat()).apply {
+                        setWords(true)
+                        setPartialWords(true)
+                        setGrammar(wakeGrammar)
+                    }
 
-                audioRecord = AudioRecord(
-                    // 比普通 MIC 更适合语音识别，并尽量减少扬声器回声被当作指令的概率。
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-                check(audioRecord?.state == AudioRecord.STATE_INITIALIZED) {
-                    "AudioRecord 初始化失败"
-                }
+                    audioRecord = AudioRecord(
+                        // 比普通 MIC 更适合语音识别，并尽量减少扬声器回声被当作指令的概率。
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize
+                    )
+                    check(audioRecord?.state == AudioRecord.STATE_INITIALIZED) {
+                        "AudioRecord 初始化失败"
+                    }
 
-                audioRecord?.startRecording()
-                _state.value = State.LISTENING
+                    audioRecord?.startRecording()
+                    _state.value = State.LISTENING
+                }
+                if (!isRunning || !isActive) return@launch
                 Log.i(TAG, "Vosk model loaded; wake-word listening started")
 
                 val buffer = ShortArray(chunkSamples)
                 while (isActive && isRunning) {
-                    val readSize = audioRecord?.read(buffer, 0, buffer.size) ?: -1
-                    if (readSize > 0) {
-                        processAudioChunk(if (readSize == buffer.size) buffer else buffer.copyOf(readSize))
+                    synchronized(nativeResourceLock) {
+                        if (!isRunning) return@synchronized
+                        val readSize = audioRecord?.read(buffer, 0, buffer.size) ?: -1
+                        if (readSize > 0 && isRunning) {
+                            processAudioChunk(
+                                if (readSize == buffer.size) buffer else buffer.copyOf(readSize)
+                            )
+                        }
                     }
                 }
+            } catch (_: CancellationException) {
+                // onStop 的正常生命周期取消，不应被报告成语音模块故障。
             } catch (e: SecurityException) {
                 fail("麦克风权限被拒绝", e)
             } catch (e: Exception) {
@@ -210,6 +251,8 @@ class VoiceInputManager(private val context: Context) {
     }
 
     private fun processCommand(rec: Recognizer, audioData: ShortArray) {
+        // 唤醒应答播放期间丢弃麦克风数据，防止识别到扬声器回声。
+        if (!commandCaptureEnabled) return
         val now = System.currentTimeMillis()
         val hasFinalResult = rec.acceptWaveForm(audioData, audioData.size)
 
@@ -237,6 +280,14 @@ class VoiceInputManager(private val context: Context) {
                 pendingPartialText = partialText
                 lastSpeechTime = now
                 _state.value = State.RECOGNIZING
+                // 模式词在 partial result 中已经完整出现时立即执行，无需再等待静音结束。
+                val partialCommand = parseCommand(partialText)
+                if (partialCommand.intent != Intent.UNKNOWN && partialCommand.intent != Intent.FIND_OBJECT) {
+                    Log.i(TAG, "Command recognized early: $partialText")
+                    onCommandRecognized?.invoke(partialCommand)
+                    resetAfterCommand()
+                    return
+                }
             }
         }
 
@@ -271,7 +322,9 @@ class VoiceInputManager(private val context: Context) {
 
         // 清除包含唤醒词的识别上下文，避免把“小智同学”再当成一条未知指令。
         recognizer?.reset()
+        recognizer?.setGrammar(commandGrammar)
         _state.value = State.WAKED
+        commandCaptureEnabled = false
         wakeTime = System.currentTimeMillis()
         lastSpeechTime = wakeTime
         collectedText.clear()
@@ -279,10 +332,27 @@ class VoiceInputManager(private val context: Context) {
         onWakeWordDetected?.invoke()
     }
 
+    /** TTS 唤醒应答播放完毕后，清空回声上下文并正式打开指令窗口。 */
+    fun beginCommandRecognition() {
+        synchronized(nativeResourceLock) {
+            if (!isRunning || _state.value != State.WAKED) return
+            recognizer?.reset()
+            recognizer?.setGrammar(commandGrammar)
+            collectedText.clear()
+            pendingPartialText = ""
+            wakeTime = System.currentTimeMillis()
+            lastSpeechTime = wakeTime
+            commandCaptureEnabled = true
+        }
+        Log.i(TAG, "Wake prompt finished; command listening started")
+    }
+
     private fun resetAfterCommand() {
         collectedText.clear()
         pendingPartialText = ""
+        commandCaptureEnabled = false
         recognizer?.reset()
+        recognizer?.setGrammar(wakeGrammar)
         _state.value = State.LISTENING
         onCommandSessionFinished?.invoke()
     }
@@ -304,8 +374,8 @@ class VoiceInputManager(private val context: Context) {
 
     fun parseCommand(rawText: String): VoiceCommand {
         val normalized = normalizeText(rawText)
-        for ((keyword, intent) in commandKeywords) {
-            if (normalized.contains(keyword)) {
+        for ((keywords, intent) in commandKeywords) {
+            if (keywords.any { normalized.contains(it) }) {
                 return VoiceCommand(rawText.trim(), intent, 0.95f)
             }
         }
@@ -321,16 +391,19 @@ class VoiceInputManager(private val context: Context) {
 
     fun stopListening() {
         isRunning = false
+        commandCaptureEnabled = false
         scope.cancel()
-        audioRecord?.let { record ->
-            runCatching { record.stop() }
-            record.release()
+        synchronized(nativeResourceLock) {
+            audioRecord?.let { record ->
+                runCatching { record.stop() }
+                record.release()
+            }
+            audioRecord = null
+            recognizer?.close()
+            recognizer = null
+            model?.close()
+            model = null
         }
-        audioRecord = null
-        recognizer?.close()
-        recognizer = null
-        model?.close()
-        model = null
         _state.value = State.IDLE
     }
 

@@ -2,6 +2,7 @@ package com.smarteys.assistant.scene
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import com.smarteys.assistant.inference.*
 import com.smarteys.assistant.utils.ObjectSpatialAdvisor
 import com.smarteys.assistant.utils.CurrencyOcrFusion
@@ -14,6 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
  * 管理当前场景模式、协调各识别模块、融合多源结果并产出语音播报文本。
  */
 class SceneAnalyzer(private val context: Context) {
+
+    companion object {
+        private const val TAG = "SceneAnalyzer"
+    }
 
     data class SceneResult(
         val mode: SceneMode,
@@ -69,22 +74,21 @@ class SceneAnalyzer(private val context: Context) {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     /** 初始化：加载所有模型 */
-    suspend fun initialize(): Result<Unit> = coroutineScope {
-        val objJob = async { objectDetector.load() }
-        val ocrJob = async { ocrEngine.load() }
-        val tlJob = async { trafficLightDetector.load() }
-        val curJob = async { currencyRecognizer.load() }
+    suspend fun initialize(): Result<Unit> = withContext(Dispatchers.IO) {
+        // 手机上的多个 ORT Session 同时建图会产生很高的瞬时内存占用，部分厂商
+        // 驱动还会因此随机初始化失败。顺序加载只发生在启动阶段，可靠性更重要。
+        val results = listOf(
+            "通用物体识别" to objectDetector.load(),
+            "文字识别" to ocrEngine.load(),
+            "信号灯识别" to trafficLightDetector.load(),
+            "货币识别" to currencyRecognizer.load()
+        )
 
-        val objOk = objJob.await()
-        val ocrOk = ocrJob.await()
-        val tlOk = tlJob.await()
-        val curOk = curJob.await()
-
-        val failures = buildList {
-            if (objOk.isFailure) add("通用物体识别")
-            if (ocrOk.isFailure) add("文字识别")
-            if (tlOk.isFailure) add("信号灯识别")
-            if (curOk.isFailure) add("货币识别")
+        val failures = results.mapNotNull { (name, result) ->
+            result.exceptionOrNull()?.let { error ->
+                Log.e(TAG, "$name 模型加载失败", error)
+                name
+            }
         }
         if (failures.isEmpty()) Result.success(Unit)
         else Result.failure(Exception("以下模块加载失败：${failures.joinToString("、")}"))

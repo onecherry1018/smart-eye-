@@ -21,6 +21,7 @@ import com.smarteys.assistant.utils.AnalysisGate
 import com.smarteys.assistant.utils.ProximityVibrator
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 /**
  * 主 Activity —— 应用唯一入口。
@@ -47,10 +48,6 @@ class MainActivity : AppCompatActivity() {
     private var voiceConfigured = false
     @Volatile private var voiceCommandActive = false
 
-    private val requestedPermissions = arrayOf(
-        Manifest.permission.CAMERA,
-        Manifest.permission.RECORD_AUDIO
-    )
     private val PERMISSION_REQUEST_CODE = 100
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,10 +71,14 @@ class MainActivity : AppCompatActivity() {
         proximityVibrator = ProximityVibrator(this)
 
         // 检查权限
-        if (hasCameraPermission()) {
+        if (hasCameraPermission() && hasMicrophonePermission()) {
             initializeApp()
         } else {
-            ActivityCompat.requestPermissions(this, requestedPermissions, PERMISSION_REQUEST_CODE)
+            val missingPermissions = buildList {
+                if (!hasCameraPermission()) add(Manifest.permission.CAMERA)
+                if (!hasMicrophonePermission()) add(Manifest.permission.RECORD_AUDIO)
+            }.toTypedArray()
+            ActivityCompat.requestPermissions(this, missingPermissions, PERMISSION_REQUEST_CODE)
         }
     }
 
@@ -95,11 +96,13 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_REQUEST_CODE && hasCameraPermission()) {
-            initializeApp()
-        } else {
-            Toast.makeText(this, "需要相机权限才能识别周围环境", Toast.LENGTH_LONG).show()
-            finish()
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            if (hasCameraPermission()) {
+                initializeApp()
+            } else {
+                Toast.makeText(this, "需要相机权限才能识别周围环境", Toast.LENGTH_LONG).show()
+                finish()
+            }
         }
     }
 
@@ -107,11 +110,8 @@ class MainActivity : AppCompatActivity() {
         if (appInitialized) return
         appInitialized = true
         lifecycleScope.launch {
-            // 并行初始化
-            val ttsJob = async { ttsManager.initialize() }
-            val sceneJob = async { sceneAnalyzer.initialize() }
-
-            val ttsOk = ttsJob.await().fold(
+            // 先准备交互能力，再加载耗时且占内存的视觉模型。
+            val ttsOk = ttsManager.initialize().fold(
                 onSuccess = { true },
                 onFailure = { e ->
                     Toast.makeText(this@MainActivity, e.message ?: "语音引擎初始化失败", Toast.LENGTH_LONG).show()
@@ -119,7 +119,23 @@ class MainActivity : AppCompatActivity() {
                 }
             )
 
-            sceneJob.await().fold(
+            // 语音控制与视觉模型相互独立。不要等待全部 ONNX Session 建图完成，
+            // 否则启动后的十几秒内界面虽已显示，唤醒词却尚未开始监听。
+            if (hasMicrophonePermission()) {
+                configureVoiceCommandsIfNeeded()
+                // Vosk 与多个 ONNX Session 同时加载会争抢大量 CPU/内存，部分手机上
+                // 会让唤醒模型长期停在词图加载阶段。优先等监听真正就绪。
+                withTimeoutOrNull(10_000L) {
+                    voiceInputManager.state.first { state ->
+                        state == VoiceInputManager.State.LISTENING ||
+                            state == VoiceInputManager.State.ERROR
+                    }
+                }
+            } else if (ttsOk) {
+                ttsManager.speakAfterCurrent("麦克风未授权，语音控制不可用")
+            }
+
+            sceneAnalyzer.initialize().fold(
                 onSuccess = {
                     if (ttsOk) {
                         // 监听器会紧接着启动，启动播报中不要包含唤醒词，避免扬声器声音误触发自身。
@@ -131,11 +147,18 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, "模型已就绪（语音不可用）", Toast.LENGTH_SHORT).show()
                     }
                 },
-                onFailure = {
+                onFailure = { error ->
                     if (ttsOk) {
-                        ttsManager.speak("模型加载失败，部分功能不可用", TTSManager.SpeechPriority.HIGH)
+                        ttsManager.speak(
+                            error.message ?: "模型加载失败，部分功能不可用",
+                            TTSManager.SpeechPriority.HIGH
+                        )
                     } else {
-                        Toast.makeText(this@MainActivity, "模型加载失败，语音也初始化失败", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@MainActivity,
+                            error.message ?: "模型加载失败，语音也初始化失败",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             )
@@ -152,19 +175,6 @@ class MainActivity : AppCompatActivity() {
             cameraManager.targetFps = 2
             cameraManager.start()
 
-            if (hasMicrophonePermission()) {
-                setupVoiceCommands()
-                voiceInputManager.onError = { message ->
-                    runOnUiThread {
-                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                    }
-                }
-                voiceConfigured = true
-                // 只在应用可见时监听，避免退到后台后继续占用麦克风。
-                if (activityVisible) voiceInputManager.startListening()
-            } else {
-                ttsManager.speakAfterCurrent("麦克风未授权，语音控制不可用")
-            }
         }
 
         // 监听场景模式切换（仅响应显式切换，不响应初始发射）
@@ -236,7 +246,9 @@ class MainActivity : AppCompatActivity() {
             // 唤醒后，场景推理和所有播报立即停止，只监听用户的新指令。
             voiceCommandActive = true
             ttsManager.pauseForVoiceCommand()
-            ttsManager.speakAfterCurrent("我在，请说")
+            ttsManager.speakWakePrompt("我在，请说") {
+                voiceInputManager.beginCommandRecognition()
+            }
         }
         voiceInputManager.onCommandSessionFinished = {
             voiceCommandActive = false
@@ -268,6 +280,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** 用户从系统设置补授麦克风权限后，无需重启应用即可恢复语音控制。 */
+    private fun configureVoiceCommandsIfNeeded() {
+        if (voiceConfigured || !hasMicrophonePermission()) return
+        setupVoiceCommands()
+        voiceInputManager.onError = { message ->
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            }
+        }
+        voiceConfigured = true
+        if (activityVisible) voiceInputManager.startListening()
     }
 
     /**
@@ -307,6 +332,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         activityVisible = true
+        if (appInitialized && !voiceConfigured && hasMicrophonePermission()) {
+            configureVoiceCommandsIfNeeded()
+        }
         if (voiceConfigured && hasMicrophonePermission()) voiceInputManager.startListening()
     }
 

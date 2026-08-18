@@ -31,6 +31,7 @@ class TTSManager(private val context: Context) {
     private var initializing = false
     private var isSpeaking = false
     private var activeUtteranceId: String? = null
+    private val completionCallbacks = mutableMapOf<String, () -> Unit>()
     private var pendingNormalText: String? = null
     private val pendingImportantTexts = ArrayDeque<String>()
     private var lastSpeakTime = 0L
@@ -170,6 +171,25 @@ class TTSManager(private val context: Context) {
     /** 明确表达“当前句完成后播报”的调用入口。 */
     fun speakAfterCurrent(text: String) = speakImmediately(text)
 
+    /**
+     * 播放唤醒应答，并在声音真正结束后通知录音模块开始接收指令。
+     * 这可以避免扬声器的“我在，请说”被 Vosk 当作用户指令。
+     */
+    fun speakWakePrompt(text: String, onDone: () -> Unit) {
+        if (!isInitialized || text.isBlank()) {
+            onDone()
+            return
+        }
+        pendingNormalText = null
+        pendingImportantTexts.clear()
+        if (isSpeaking) {
+            activeUtteranceId = null
+            tts?.stop()
+            isSpeaking = false
+        }
+        doSpeak(text, onDone)
+    }
+
     /** 唤醒词触发时立即静音，清除尚未播放的内容，但保留“重复播报”的历史。 */
     fun pauseForVoiceCommand() {
         pendingNormalText = null
@@ -196,8 +216,9 @@ class TTSManager(private val context: Context) {
         if (pendingImportantTexts.lastOrNull() != text) pendingImportantTexts.addLast(text)
     }
 
-    private fun doSpeak(text: String) {
+    private fun doSpeak(text: String, onDone: (() -> Unit)? = null) {
         val utteranceId = UUID.randomUUID().toString()
+        if (onDone != null) completionCallbacks[utteranceId] = onDone
         activeUtteranceId = utteranceId
         isSpeaking = true // 不等 onStart，防止短时间内多个调用绕过节流。
         lastSpeakTime = System.currentTimeMillis()
@@ -205,6 +226,7 @@ class TTSManager(private val context: Context) {
         if (result == TextToSpeech.ERROR) {
             activeUtteranceId = null
             isSpeaking = false
+            completionCallbacks.remove(utteranceId)?.invoke()
         }
     }
 
@@ -213,6 +235,7 @@ class TTSManager(private val context: Context) {
             if (utteranceId == null || utteranceId != activeUtteranceId) return@post
             activeUtteranceId = null
             isSpeaking = false
+            completionCallbacks.remove(utteranceId)?.invoke()
             val next = if (pendingImportantTexts.isNotEmpty()) {
                 pendingImportantTexts.removeFirst()
             } else {
@@ -249,6 +272,7 @@ class TTSManager(private val context: Context) {
         pendingNormalText = null
         pendingImportantTexts.clear()
         activeUtteranceId = null
+        completionCallbacks.clear()
         scope.cancel()
         tts?.stop()
         tts?.shutdown()
